@@ -5,11 +5,47 @@ import type {
 } from "../types/tts";
 
 export const VOICE_OPTIONS: VoiceOption[] = [
+  // Suara Anak & Kartun
+  {
+    id: "Leda",
+    name: "Leda",
+    gender: "female",
+    category: "kids",
+    character: "Anak Manis & Polos",
+    description:
+      "Vokal bernada tinggi yang muda, manis, dan polos — paling pas untuk suara anak-anak atau tokoh kartun ceria.",
+    bestFor: "Tokoh anak-anak, dongeng, animasi ceria, karakter peri",
+    isKidsCartoon: true,
+  },
+  {
+    id: "Zephyr",
+    name: "Zephyr",
+    gender: "female",
+    category: "kids",
+    character: "Anak Lincah & Cerah",
+    description:
+      "Suara bernada tinggi yang cerah, bersemangat, dan penuh rasa ingin tahu untuk karakter animasi aktif.",
+    bestFor: "Maskot kartun, dialog anak aktif, edukasi anak",
+    isKidsCartoon: true,
+  },
+  {
+    id: "Laomedeia",
+    name: "Laomedeia",
+    gender: "female",
+    category: "kids",
+    character: "Kartun & Ekspresif",
+    description:
+      "Intonasi enerjik, ceria, dan ekspresif dengan dinamika hidup untuk dubbing adegan kartun seru.",
+    bestFor: "Dubbing kartun, cerita fantasi anak, iklan mainan",
+    isKidsCartoon: true,
+  },
+
   // Suara Cewek (Lembut & Bercerita)
   {
     id: "Vindemiatrix",
     name: "Vindemiatrix",
     gender: "female",
+    category: "female",
     character: "Lembut & Halus",
     description:
       "Vokal wanita yang sangat lembut, teduh, dan penuh kehangatan seolah sedang bercerita dari hati.",
@@ -20,6 +56,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Sulafat",
     name: "Sulafat",
     gender: "female",
+    category: "female",
     character: "Hangat & Menenangkan",
     description:
       "Nada suara wanita yang nyaman, ramah, dan meneduhkan hati seperti pendengar setia.",
@@ -30,6 +67,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Achernar",
     name: "Achernar",
     gender: "female",
+    category: "female",
     character: "Teduh & Pelan",
     description:
       "Suara wanita yang ringan, jernih, dan halus dengan pembawaan tenang tanpa terburu-buru.",
@@ -40,6 +78,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Aoede",
     name: "Aoede",
     gender: "female",
+    category: "female",
     character: "Mengalir & Akrab",
     description:
       "Intonasi wanita yang santai, natural, dan terasa akrab seperti teman lama bercerita.",
@@ -51,6 +90,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Achird",
     name: "Achird",
     gender: "male",
+    category: "male",
     character: "Ramah & Lembut",
     description:
       "Vokal pria yang bersahabat, hangat, dan tutur katanya halus saat mengisahkan cerita hidup.",
@@ -61,6 +101,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Algieba",
     name: "Algieba",
     gender: "male",
+    category: "male",
     character: "Halus & Teduh",
     description:
       "Suara pria bernada rendah-menengah yang mulus, tenang, dan menenangkan pikiran.",
@@ -71,6 +112,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Enceladus",
     name: "Enceladus",
     gender: "male",
+    category: "male",
     character: "Lembut & Intim",
     description:
       "Pembawaan suara pria yang pelan, berbisik hangat, dan dekat seperti bercerita berdua.",
@@ -81,6 +123,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Orus",
     name: "Orus",
     gender: "male",
+    category: "male",
     character: "Hangat & Natural",
     description:
       "Nada suara pria dewasa yang ramah, jernih, dan luwes seperti obrolan sehari-hari.",
@@ -90,15 +133,18 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Puck",
     name: "Puck",
     gender: "male",
-    character: "Ringan & Ekspresif",
+    category: "male",
+    character: "Lincah & Ekspresif",
     description:
-      "Intonasi lebih dinamis dan ceria dengan artikulasi ringan yang akrab di telinga.",
-    bestFor: "Vlog, intro podcast, sapaan interaktif",
+      "Intonasi dinamis dan usil dengan artikulasi ringan; cocok juga untuk tokoh kartun anak laki-laki saat memakai gaya Kartun.",
+    bestFor: "Vlog, sapaan interaktif, tokoh kartun cowok lincah",
+    isKidsCartoon: true,
   },
   {
     id: "Charon",
     name: "Charon",
     gender: "male",
+    category: "male",
     character: "Dalam & Berwibawa",
     description:
       "Timbre berat yang tenang dan mantap, memberi kesan serius namun tetap alami.",
@@ -108,6 +154,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
     id: "Fenrir",
     name: "Fenrir",
     gender: "male",
+    category: "male",
     character: "Tegas & Bertenaga",
     description:
       "Vokal kuat dan penuh keyakinan dengan penekanan kata yang jelas dan hidup.",
@@ -123,6 +170,22 @@ export const SPEAKING_STYLES: SpeakingStylePreset[] = [
       "Bertutur lembut, pelan, dan menyentuh seperti mengisahkan perjalanan hidup.",
     promptStyle:
       "Soft, gentle, heartfelt Indonesian storytelling voice. Speak slowly and tenderly with delicate emotional warmth, soothing natural breathing pauses, and an intimate reflective tone as if quietly sharing life stories from the heart.",
+  },
+  {
+    id: "kids-playful",
+    label: "Anak-Anak (Polos & Ceria)",
+    shortDesc:
+      "Suara ringan, polos, tinggi, dan ceria seperti anak-anak yang bersemangat.",
+    promptStyle:
+      "Playful, innocent, youthful child-like Indonesian voice with a bright higher pitch, wide-eyed curiosity, bouncy cute rhythm, and cheerful childish excitement suitable for children stories or young cartoon characters.",
+  },
+  {
+    id: "cartoon-character",
+    label: "Karakter Kartun (Ekspresif)",
+    shortDesc:
+      "Ekspresif, lincah, dan penuh emosi untuk dubbing animasi & kartun.",
+    promptStyle:
+      "Expressive, animated, high-energy Indonesian cartoon character voiceover. Playful comedic timing, lively pitch variations, exaggerated fun emotion, and crisp theatrical delivery for animation dubbing.",
   },
   {
     id: "warm-storyteller",
@@ -170,24 +233,24 @@ export const SAMPLE_SCRIPTS: SampleScript[] = [
     text: "Semakin dewasa, kita mulai belajar bahwa kebahagiaan ternyata sering bersembunyi di hal-hal yang sederhana. Pulang dengan tenang setelah hari yang panjang, secangkir teh hangat di meja, dan hati yang mulai berdamai dengan masa lalu. Tidak apa-apa kalau langkahmu pelan, yang penting kamu tetap jujur pada dirimu sendiri.",
   },
   {
+    id: "kartun-anak",
+    label: "Kartun & Anak",
+    recommendedVoice: "Leda",
+    recommendedStyleId: "kids-playful",
+    text: "Wah, lihat itu! <gasp> Ada pelangi besar di atas bukit! Ayo cepat kita lari ke sana sebelum awannya lewat! <laughs> Hari ini pasti jadi petualangan paling seru sedunia!",
+  },
+  {
+    id: "kartun-aksi",
+    label: "Kartun Kocak",
+    recommendedVoice: "Puck",
+    recommendedStyleId: "cartoon-character",
+    text: "Haha, kalian nggak bakal bisa nangkap aku! <laughs> Aku sudah siapin roket super cepat buatan sendiri! Siap meluncur dalam tiga... dua... satu... wuuush!",
+  },
+  {
     id: "santai",
     label: "Obrolan Santai",
     recommendedVoice: "Orus",
     recommendedStyleId: "natural-casual",
     text: "Halo semuanya, selamat datang kembali di catatan pagi hari ini. Sebelum mulai beraktivitas, yuk tarik napas sebentar dan siapkan secangkir kopi hangat. Kadang, hal-hal kecil yang kita lakukan dengan tenang justru bikin hari terasa jauh lebih ringan.",
-  },
-  {
-    id: "podcast",
-    label: "Intro Podcast",
-    recommendedVoice: "Sulafat",
-    recommendedStyleId: "warm-storyteller",
-    text: "Apa kabar teman-teman pendengar? Senang banget rasanya bisa nemenin perjalanan kalian sore ini. Di episode kali ini, kita bakal ngobrol santai soal cara menjaga fokus di tengah padatnya jadwal kerja tanpa bikin kepala penat.",
-  },
-  {
-    id: "berita",
-    label: "Berita & Info",
-    recommendedVoice: "Charon",
-    recommendedStyleId: "clear-presenter",
-    text: "Selamat malam pemirsa. Badan Meteorologi memprakirakan hujan dengan intensitas ringan hingga sedang masih berpotensi mengguyur sebagian wilayah Jabodetabek pada malam hari. Masyarakat diimbau tetap membawa payung saat beraktivitas di luar ruangan.",
   },
 ];

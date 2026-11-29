@@ -1,4 +1,5 @@
 export type VoiceGender = "female" | "male";
+export type VoiceCategory = "female" | "male" | "kids";
 
 export type VoiceId =
   | "Vindemiatrix"
@@ -11,16 +12,21 @@ export type VoiceId =
   | "Orus"
   | "Puck"
   | "Charon"
-  | "Fenrir";
+  | "Fenrir"
+  | "Leda"
+  | "Zephyr"
+  | "Laomedeia";
 
 export interface VoiceOption {
   id: VoiceId;
   name: string;
   gender: VoiceGender;
+  category: VoiceCategory;
   character: string;
   description: string;
   bestFor: string;
   isSoftStory?: boolean;
+  isKidsCartoon?: boolean;
 }
 
 export interface SpeakingStylePreset {

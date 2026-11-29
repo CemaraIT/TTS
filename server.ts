@@ -21,6 +21,9 @@ const ALLOWED_VOICES = new Set([
   "Sulafat",
   "Achernar",
   "Aoede",
+  "Leda",
+  "Zephyr",
+  "Laomedeia",
 ]);
 const MAX_TEXT_LENGTH = 5000;
 

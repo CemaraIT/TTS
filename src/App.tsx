@@ -19,7 +19,7 @@ import {
   SPEAKING_STYLES,
   VOICE_OPTIONS,
 } from "./data/ttsPresets";
-import type { GeneratedAudioTake, VoiceGender, VoiceId } from "./types/tts";
+import type { GeneratedAudioTake, VoiceCategory, VoiceId } from "./types/tts";
 
 const MAX_CHARS = 5000;
 const API_KEY_STORAGE_KEY = "tutursuara_gemini_api_key";
@@ -92,7 +92,7 @@ export default function App() {
   const [selectedVoice, setSelectedVoice] = useState<VoiceId>(
     SAMPLE_SCRIPTS[0].recommendedVoice
   );
-  const [voiceFilter, setVoiceFilter] = useState<"all" | VoiceGender>("all");
+  const [voiceFilter, setVoiceFilter] = useState<"all" | VoiceCategory>("all");
   const [selectedStyleId, setSelectedStyleId] = useState<string>(
     SAMPLE_SCRIPTS[0].recommendedStyleId
   );
@@ -164,13 +164,15 @@ export default function App() {
     return { chars, words, estSeconds };
   }, [text]);
 
-  const filteredVoices = useMemo(
-    () =>
-      voiceFilter === "all"
-        ? VOICE_OPTIONS
-        : VOICE_OPTIONS.filter((v) => v.gender === voiceFilter),
-    [voiceFilter]
-  );
+  const filteredVoices = useMemo(() => {
+    if (voiceFilter === "all") return VOICE_OPTIONS;
+    if (voiceFilter === "kids") {
+      return VOICE_OPTIONS.filter(
+        (v) => v.category === "kids" || v.isKidsCartoon
+      );
+    }
+    return VOICE_OPTIONS.filter((v) => v.gender === voiceFilter);
+  }, [voiceFilter]);
 
   const handleLoadSampleById = (sampleId: string) => {
     const found = SAMPLE_SCRIPTS.find((s) => s.id === sampleId);
@@ -180,8 +182,11 @@ export default function App() {
     setSelectedStyleId(found.recommendedStyleId);
     setErrorMessage(null);
     const recVoice = VOICE_OPTIONS.find((v) => v.id === found.recommendedVoice);
-    if (recVoice && voiceFilter !== "all" && voiceFilter !== recVoice.gender) {
-      setVoiceFilter(recVoice.gender);
+    if (recVoice && voiceFilter !== "all") {
+      if (voiceFilter === "kids" && recVoice.isKidsCartoon) return;
+      if (voiceFilter !== recVoice.category && voiceFilter !== recVoice.gender) {
+        setVoiceFilter(recVoice.category);
+      }
     }
   };
 
@@ -194,8 +199,11 @@ export default function App() {
     setSelectedStyleId(sample.recommendedStyleId);
     setErrorMessage(null);
     const recVoice = VOICE_OPTIONS.find((v) => v.id === sample.recommendedVoice);
-    if (recVoice && voiceFilter !== "all" && voiceFilter !== recVoice.gender) {
-      setVoiceFilter(recVoice.gender);
+    if (recVoice && voiceFilter !== "all") {
+      if (voiceFilter === "kids" && recVoice.isKidsCartoon) return;
+      if (voiceFilter !== recVoice.category && voiceFilter !== recVoice.gender) {
+        setVoiceFilter(recVoice.category);
+      }
     }
   };
 
@@ -342,7 +350,7 @@ export default function App() {
             Text-to-Speech Bahasa Indonesia
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-600 sm:text-base">
-            Ubah naskah Bahasa Indonesia menjadi suara cewek atau cowok yang lembut, natural, dan jernih.
+            Ubah naskah Bahasa Indonesia menjadi suara cewek, cowok, hingga karakter anak-anak &amp; kartun yang ekspresif.
             Putar langsung hasilnya atau unduh dalam format WAV dan MP3.
           </p>
         </div>
@@ -366,7 +374,7 @@ export default function App() {
                     Naskah Teks
                   </label>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    Gunakan tanda baca koma dan titik agar jeda napas terdengar alami.
+                    Gunakan koma/titik untuk jeda napas, atau tag <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">&lt;laughs&gt;</code> / <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px]">&lt;gasp&gt;</code> untuk adegan kartun.
                   </p>
                 </div>
 
@@ -509,13 +517,14 @@ export default function App() {
                   <div
                     role="tablist"
                     aria-label="Filter suara"
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+                    className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1"
                   >
                     {(
                       [
                         { id: "all", label: "Semua" },
                         { id: "female", label: "Cewek" },
                         { id: "male", label: "Cowok" },
+                        { id: "kids", label: "Anak & Kartun" },
                       ] as const
                     ).map((tab) => (
                       <button
@@ -536,7 +545,7 @@ export default function App() {
                   </div>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
-                  Tersedia karakter suara cewek dan cowok yang lembut untuk cerita kehidupan.
+                  Tersedia suara cewek, cowok lembut untuk cerita kehidupan, serta karakter anak &amp; kartun.
                 </p>
               </div>
 
@@ -567,16 +576,27 @@ export default function App() {
                           </span>
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                              voice.gender === "female"
-                                ? "bg-rose-50 text-rose-700"
-                                : "bg-sky-50 text-sky-700"
+                              voice.category === "kids"
+                                ? "bg-violet-50 text-violet-700"
+                                : voice.gender === "female"
+                                  ? "bg-rose-50 text-rose-700"
+                                  : "bg-sky-50 text-sky-700"
                             }`}
                           >
-                            {voice.gender === "female" ? "Cewek" : "Cowok"}
+                            {voice.category === "kids"
+                              ? "Anak & Kartun"
+                              : voice.gender === "female"
+                                ? "Cewek"
+                                : "Cowok"}
                           </span>
                           {voice.isSoftStory && (
                             <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">
                               Lembut · Cerita
+                            </span>
+                          )}
+                          {voice.isKidsCartoon && voice.category !== "kids" && (
+                            <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700">
+                              Kartun · Anak
                             </span>
                           )}
                         </div>
