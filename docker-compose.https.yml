@@ -1,0 +1,45 @@
+services:
+  tutursuara:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tutursuara-app
+    restart: unless-stopped
+    expose:
+      - "3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - TUTURSUARA_API_KEY=${TUTURSUARA_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      - ./data:/app/data
+    env_file:
+      - path: .env
+        required: false
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: tutursuara-caddy
+    restart: unless-stopped
+    depends_on:
+      - tutursuara
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - TTS_DOMAIN=${TTS_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

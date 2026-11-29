@@ -1,0 +1,4 @@
+{$TTS_DOMAIN:localhost} {
+	encode gzip
+	reverse_proxy tutursuara:3000
+}

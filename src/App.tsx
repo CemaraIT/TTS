@@ -6,6 +6,7 @@ import {
   Eraser,
   KeyRound,
   Loader2,
+  Lock,
   Mic,
   Play,
   Trash2,
@@ -113,6 +114,11 @@ export default function App() {
   const [serverKeyCount, setServerKeyCount] = useState<number>(0);
   const [hasAccessKey, setHasAccessKey] = useState<boolean>(false);
   const [accessKeyMasked, setAccessKeyMasked] = useState<string>("");
+  const [authRequired, setAuthRequired] = useState<boolean>(false);
+  const [authenticated, setAuthenticated] = useState<boolean>(true);
+  const [loginPassword, setLoginPassword] = useState<string>("");
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
 
   const refreshServerStatus = async () => {
@@ -121,6 +127,10 @@ export default function App() {
       if (!res.ok) return null;
       const data = await res.json();
       if (data && typeof data.hasServerKey === "boolean") {
+        setAuthRequired(Boolean(data.authRequired));
+        setAuthenticated(
+          typeof data.authenticated === "boolean" ? data.authenticated : true
+        );
         setHasServerKey(data.hasServerKey);
         setServerKeyCount(
           typeof data.serverKeyCount === "number" ? data.serverKeyCount : 0
@@ -138,7 +148,12 @@ export default function App() {
 
   useEffect(() => {
     refreshServerStatus().then((data) => {
-      if (data && !data.hasServerKey && apiKeys.length > 0) {
+      if (
+        data &&
+        (!data.authRequired || data.authenticated) &&
+        !data.hasServerKey &&
+        apiKeys.length > 0
+      ) {
         fetch("/api/config/server-keys", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -149,6 +164,42 @@ export default function App() {
       }
     });
   }, []);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginPassword.trim()) return;
+    setIsLoggingIn(true);
+    setLoginError(null);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: loginPassword.trim() }),
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        setLoginError(payload?.error || "Password salah.");
+        return;
+      }
+      setLoginPassword("");
+      setAuthenticated(true);
+      await refreshServerStatus();
+    } catch {
+      setLoginError("Gagal terhubung ke server.");
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Abaikan
+    }
+    setAuthenticated(false);
+    setIsSettingsOpen(false);
+  };
 
   const handleSaveApiKeys = async (newKeys: string[]) => {
     const cleanList = newKeys
@@ -285,6 +336,10 @@ export default function App() {
       const payload = await response.json();
 
       if (!response.ok) {
+        if (payload?.code === "ADMIN_AUTH_REQUIRED") {
+          setAuthenticated(false);
+          setAuthRequired(true);
+        }
         const keyErr =
           payload?.code === "MISSING_API_KEY" ||
           payload?.code === "INVALID_API_KEY" ||
@@ -369,6 +424,80 @@ export default function App() {
     }
   };
 
+  if (authRequired && !authenticated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4 text-slate-900">
+        <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+              <Lock className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-slate-900">
+                TuturSuara Panel
+              </h1>
+              <p className="text-xs text-slate-500">
+                Masukkan password admin untuk mengakses panel.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleLogin} className="mt-5 space-y-3">
+            <div>
+              <label
+                htmlFor="admin-password-input"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Password Admin
+              </label>
+              <input
+                id="admin-password-input"
+                type="password"
+                value={loginPassword}
+                onChange={(e) => {
+                  setLoginPassword(e.target.value);
+                  if (loginError) setLoginError(null);
+                }}
+                placeholder="Masukkan ADMIN_PASSWORD..."
+                autoFocus
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+              />
+            </div>
+
+            {loginError && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isLoggingIn || !loginPassword.trim()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:bg-blue-400"
+            >
+              {isLoggingIn ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Memeriksa...
+                </>
+              ) : (
+                "Masuk ke TuturSuara"
+              )}
+            </button>
+          </form>
+
+          <p className="mt-4 text-center text-[11px] text-slate-400">
+            Endpoint API eksternal (<code className="font-mono">/api/v1/tts</code>) tetap aktif menggunakan <code className="font-mono">x-api-key</code>.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <Header
@@ -377,6 +506,8 @@ export default function App() {
         hasConfiguredKey={apiKeys.length > 0 || hasServerKey}
         activeKeyCount={apiKeys.length}
         historyCount={history.length}
+        showLogout={authRequired && authenticated}
+        onLogout={handleLogout}
       />
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:py-10">

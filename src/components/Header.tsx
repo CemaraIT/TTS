@@ -1,4 +1,4 @@
-import { Settings } from "lucide-react";
+import { LogOut, Settings } from "lucide-react";
 
 interface HeaderProps {
   onLoadSample: () => void;
@@ -6,6 +6,8 @@ interface HeaderProps {
   hasConfiguredKey: boolean;
   activeKeyCount: number;
   historyCount: number;
+  showLogout?: boolean;
+  onLogout?: () => void;
 }
 
 export function Header({
@@ -14,6 +16,8 @@ export function Header({
   hasConfiguredKey,
   activeKeyCount,
   historyCount,
+  showLogout,
+  onLogout,
 }: HeaderProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
@@ -84,6 +88,19 @@ export function Header({
               }`}
             />
           </button>
+
+          {showLogout && onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Keluar dari panel"
+              aria-label="Keluar dari panel"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Keluar</span>
+            </button>
+          )}
         </div>
       </div>
     </header>

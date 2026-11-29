@@ -608,10 +608,141 @@ function sendTtsErrorResponse(res: express.Response, err: unknown): void {
   });
 }
 
+const ADMIN_SESSION_COOKIE = "tutursuara_session";
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function getAdminPassword(): string {
+  return (process.env.ADMIN_PASSWORD || "").trim();
+}
+
+function deriveSessionSecret(adminPassword: string): string {
+  return crypto
+    .createHmac("sha256", adminPassword)
+    .update("tutursuara-session-secret-v1")
+    .digest("hex");
+}
+
+function createSessionToken(adminPassword: string): string {
+  const exp = Date.now() + SESSION_TTL_MS;
+  const payload = Buffer.from(JSON.stringify({ exp }), "utf8").toString(
+    "base64url"
+  );
+  const sig = crypto
+    .createHmac("sha256", deriveSessionSecret(adminPassword))
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token: string, adminPassword: string): boolean {
+  if (!token || !adminPassword) return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", deriveSessionSecret(adminPassword))
+    .update(payload)
+    .digest("base64url");
+
+  if (!isValidAccessKey(sig, expectedSig)) return false;
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8")
+    ) as { exp?: number };
+    return typeof parsed.exp === "number" && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function parseCookies(req: express.Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const cookies: Record<string, string> = {};
+  if (!header) return cookies;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const val = decodeURIComponent(part.slice(idx + 1).trim());
+    cookies[name] = val;
+  }
+  return cookies;
+}
+
+function isAdminAuthenticated(req: express.Request): boolean {
+  const adminPassword = getAdminPassword();
+  if (!adminPassword) return true;
+  const cookies = parseCookies(req);
+  const token = cookies[ADMIN_SESSION_COOKIE];
+  if (token && verifySessionToken(token, adminPassword)) {
+    return true;
+  }
+  const headerPass = req.headers["x-admin-password"];
+  if (
+    typeof headerPass === "string" &&
+    isValidAccessKey(headerPass.trim(), adminPassword)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function startServer() {
   const app = express();
+  app.set("trust proxy", 1);
   app.use(express.json({ limit: "1mb" }));
   let serverRoundRobinCounter = 0;
+
+  const requireAdminIfConfigured: express.RequestHandler = (req, res, next) => {
+    if (!isAdminAuthenticated(req)) {
+      res.status(401).json({
+        code: "ADMIN_AUTH_REQUIRED",
+        error: "Sesi panel telah berakhir atau belum login. Silakan masuk dengan Admin Password.",
+      });
+      return;
+    }
+    next();
+  };
+
+  app.get("/api/health", (_req, res) => {
+    res.json({
+      status: "ok",
+      uptimeSeconds: Math.round(process.uptime()),
+    });
+  });
+
+  app.post("/api/auth/login", (req, res) => {
+    const adminPassword = getAdminPassword();
+    if (!adminPassword) {
+      res.json({ authenticated: true, authRequired: false });
+      return;
+    }
+    const provided =
+      typeof req.body?.password === "string" ? req.body.password.trim() : "";
+    if (!isValidAccessKey(provided, adminPassword)) {
+      res.status(401).json({
+        error: "Password admin salah.",
+      });
+      return;
+    }
+    const token = createSessionToken(adminPassword);
+    const isHttps =
+      req.secure || req.headers["x-forwarded-proto"] === "https";
+    res.cookie(ADMIN_SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: isHttps,
+      maxAge: SESSION_TTL_MS,
+      path: "/",
+    });
+    res.json({ authenticated: true, authRequired: true });
+  });
+
+  app.post("/api/auth/logout", (_req, res) => {
+    res.clearCookie(ADMIN_SESSION_COOKIE, { path: "/" });
+    res.json({ ok: true });
+  });
 
   const requireExternalApiKey: express.RequestHandler = (req, res, next) => {
     const expectedKey = resolveAccessApiKey();
@@ -636,10 +767,27 @@ async function startServer() {
     next();
   };
 
-  app.get("/api/config/status", (_req, res) => {
+  app.get("/api/config/status", (req, res) => {
+    const authRequired = Boolean(getAdminPassword());
+    const authenticated = isAdminAuthenticated(req);
+    if (authRequired && !authenticated) {
+      res.json({
+        authRequired: true,
+        authenticated: false,
+        hasServerKey: false,
+        serverKeyCount: 0,
+        hasAccessKey: false,
+        accessKeyMasked: "",
+        isEnvAccessKey: false,
+      });
+      return;
+    }
+
     const serverKeys = resolveApiKeyPool();
     const accessKey = resolveAccessApiKey();
     res.json({
+      authRequired,
+      authenticated,
       hasServerKey: serverKeys.length > 0,
       serverKeyCount: serverKeys.length,
       hasAccessKey: Boolean(accessKey),
@@ -648,7 +796,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/config/server-keys", (req, res) => {
+  app.post("/api/config/server-keys", requireAdminIfConfigured, (req, res) => {
     const keys = parseApiKeyList(req.body?.apiKeys).slice(0, 5);
     const current = loadServerConfig();
     saveServerConfig({
@@ -661,7 +809,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/config/access-key", (req, res) => {
+  app.post("/api/config/access-key", requireAdminIfConfigured, (req, res) => {
     const { action, apiKey } = req.body ?? {};
     const current = loadServerConfig();
 
@@ -704,7 +852,7 @@ async function startServer() {
     });
   });
 
-  app.post("/api/config/verify", async (req, res) => {
+  app.post("/api/config/verify", requireAdminIfConfigured, async (req, res) => {
     const rawKeys = req.body?.apiKeys ?? req.headers["x-gemini-api-keys"];
     const singleKey = req.headers["x-gemini-api-key"] ?? req.body?.apiKey;
 
@@ -767,7 +915,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/tts", async (req, res) => {
+  app.post("/api/tts", requireAdminIfConfigured, async (req, res) => {
     try {
       const { text, voiceName, stylePrompt, apiKey, apiKeys, startKeyIndex } =
         req.body ?? {};
