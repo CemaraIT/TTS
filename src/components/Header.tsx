@@ -4,6 +4,7 @@ interface HeaderProps {
   onLoadSample: () => void;
   onOpenSettings: () => void;
   hasConfiguredKey: boolean;
+  activeKeyCount: number;
   historyCount: number;
 }
 
@@ -11,6 +12,7 @@ export function Header({
   onLoadSample,
   onOpenSettings,
   hasConfiguredKey,
+  activeKeyCount,
   historyCount,
 }: HeaderProps) {
   return (
@@ -72,7 +74,9 @@ export function Header({
             }`}
           >
             <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Pengaturan API</span>
+            <span>
+              Pengaturan API{activeKeyCount > 0 ? ` (${activeKeyCount} Key)` : ""}
+            </span>
             <span
               aria-hidden="true"
               className={`h-2 w-2 rounded-full ${

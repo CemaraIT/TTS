@@ -2,46 +2,78 @@ import { useEffect, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardPaste,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
 
+const MAX_KEYS = 5;
+
+interface SlotStatus {
+  valid: boolean;
+  error?: string;
+  isQuotaError?: boolean;
+}
+
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  apiKey: string;
+  apiKeys: string[];
   hasServerKey: boolean;
-  onSaveApiKey: (newKey: string) => void;
+  nextKeyIndex: number;
+  onSaveApiKeys: (newKeys: string[]) => void;
+}
+
+function padSlots(keys: string[]): string[] {
+  const padded = keys.slice(0, MAX_KEYS);
+  while (padded.length < MAX_KEYS) {
+    padded.push("");
+  }
+  return padded;
 }
 
 export function SettingsModal({
   isOpen,
   onClose,
-  apiKey,
+  apiKeys,
   hasServerKey,
-  onSaveApiKey,
+  nextKeyIndex,
+  onSaveApiKeys,
 }: SettingsModalProps) {
-  const [inputKey, setInputKey] = useState(apiKey);
-  const [showKey, setShowKey] = useState(false);
+  const [slotInputs, setSlotInputs] = useState<string[]>(() =>
+    padSlots(apiKeys)
+  );
+  const [visibleSlots, setVisibleSlots] = useState<boolean[]>(
+    Array(MAX_KEYS).fill(false)
+  );
+  const [slotStatuses, setSlotStatuses] = useState<(SlotStatus | null)[]>(
+    Array(MAX_KEYS).fill(null)
+  );
+  const [showBulkPaste, setShowBulkPaste] = useState(false);
+  const [bulkText, setBulkText] = useState("");
   const [isTesting, setIsTesting] = useState(false);
   const [feedback, setFeedback] = useState<{
-    type: "success" | "error";
+    type: "success" | "warning" | "error";
     message: string;
   } | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setInputKey(apiKey);
+      setSlotInputs(padSlots(apiKeys));
+      setVisibleSlots(Array(MAX_KEYS).fill(false));
+      setSlotStatuses(Array(MAX_KEYS).fill(null));
+      setShowBulkPaste(false);
+      setBulkText("");
       setFeedback(null);
-      setShowKey(false);
     }
-  }, [isOpen, apiKey]);
+  }, [isOpen, apiKeys]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -54,15 +86,53 @@ export function SettingsModal({
 
   if (!isOpen) return null;
 
-  const trimmedInput = inputKey.trim();
-  const isUsingLocalKey = Boolean(apiKey.trim());
+  const filledEntries = slotInputs
+    .map((val, idx) => ({ val: val.trim(), idx }))
+    .filter((item) => item.val.length > 0);
+  const isUsingLocalKeys = apiKeys.length > 0;
+
+  const handleSlotChange = (index: number, value: string) => {
+    setSlotInputs((prev) => {
+      const next = [...prev];
+      next[index] = value;
+      return next;
+    });
+    setSlotStatuses((prev) => {
+      const next = [...prev];
+      next[index] = null;
+      return next;
+    });
+    if (feedback) setFeedback(null);
+  };
+
+  const handleApplyBulkPaste = () => {
+    const parsed = bulkText
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    if (parsed.length === 0) return;
+
+    const unique: string[] = [];
+    for (const k of parsed) {
+      if (!unique.includes(k) && unique.length < MAX_KEYS) {
+        unique.push(k);
+      }
+    }
+
+    setSlotInputs(padSlots(unique));
+    setSlotStatuses(Array(MAX_KEYS).fill(null));
+    setShowBulkPaste(false);
+    setBulkText("");
+    setFeedback(null);
+  };
 
   const handleSaveAndVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!trimmedInput) {
+    if (filledEntries.length === 0) {
       setFeedback({
         type: "error",
-        message: "Masukkan Gemini API Key terlebih dahulu.",
+        message: "Masukkan minimal 1 Gemini API Key terlebih dahulu.",
       });
       return;
     }
@@ -73,31 +143,71 @@ export function SettingsModal({
     try {
       const response = await fetch("/api/config/verify", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-gemini-api-key": trimmedInput,
-        },
-        body: JSON.stringify({ apiKey: trimmedInput }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          apiKeys: slotInputs.map((s) => s.trim()),
+        }),
       });
 
       const payload = await response.json();
+      const results: Array<{
+        index: number;
+        valid: boolean;
+        empty?: boolean;
+        error?: string;
+        isQuotaError?: boolean;
+      }> = Array.isArray(payload?.results) ? payload.results : [];
 
-      if (!response.ok || !payload.valid) {
+      const nextStatuses: (SlotStatus | null)[] = Array(MAX_KEYS).fill(null);
+      const keysToSave: string[] = [];
+      const seen = new Set<string>();
+      const invalidSlotNumbers: number[] = [];
+      let validCount = 0;
+
+      for (const r of results) {
+        if (r.empty) continue;
+        nextStatuses[r.index] = {
+          valid: r.valid,
+          error: r.error,
+          isQuotaError: r.isQuotaError,
+        };
+
+        const rawKey = slotInputs[r.index]?.trim() ?? "";
+        if (r.valid || r.isQuotaError) {
+          if (r.valid) validCount++;
+          if (rawKey && !seen.has(rawKey)) {
+            seen.add(rawKey);
+            keysToSave.push(rawKey);
+          }
+        } else {
+          invalidSlotNumbers.push(r.index + 1);
+        }
+      }
+
+      setSlotStatuses(nextStatuses);
+
+      if (keysToSave.length === 0) {
         setFeedback({
           type: "error",
           message:
-            payload?.error ||
-            "API Key tidak valid atau ditolak oleh Gemini API.",
+            "Semua API Key yang dimasukkan tidak valid. Periksa kembali kode API Key Anda.",
         });
         return;
       }
 
-      onSaveApiKey(trimmedInput);
-      setFeedback({
-        type: "success",
-        message:
-          "API Key valid dan berhasil disimpan! Anda sekarang bisa langsung membuat audio.",
-      });
+      onSaveApiKeys(keysToSave);
+
+      if (invalidSlotNumbers.length > 0) {
+        setFeedback({
+          type: "warning",
+          message: `${keysToSave.length} API Key disimpan untuk rotasi, namun Key #${invalidSlotNumbers.join(", #")} tidak valid dan dilewati.`,
+        });
+      } else {
+        setFeedback({
+          type: "success",
+          message: `${validCount} dari ${keysToSave.length} API Key valid & aktif! Sistem akan memutar pemakaian secara bergantian otomatis.`,
+        });
+      }
     } catch {
       setFeedback({
         type: "error",
@@ -108,14 +218,15 @@ export function SettingsModal({
     }
   };
 
-  const handleClearKey = () => {
-    setInputKey("");
-    onSaveApiKey("");
+  const handleClearAll = () => {
+    setSlotInputs(Array(MAX_KEYS).fill(""));
+    setSlotStatuses(Array(MAX_KEYS).fill(null));
+    onSaveApiKeys([]);
     setFeedback({
       type: "success",
       message: hasServerKey
-        ? "API Key browser dihapus. Aplikasi kembali menggunakan konfigurasi server (.env)."
-        : "API Key berhasil dihapus dari browser.",
+        ? "Daftar API Key browser dihapus. Aplikasi kembali menggunakan konfigurasi server (.env)."
+        : "Semua API Key berhasil dihapus dari browser.",
     });
   };
 
@@ -130,7 +241,7 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-modal-title"
-        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl"
+        className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl"
       >
         {/* Header */}
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white/95 px-6 py-4 backdrop-blur-xs">
@@ -143,10 +254,10 @@ export function SettingsModal({
                 id="settings-modal-title"
                 className="text-base font-bold text-slate-900"
               >
-                Pengaturan Gemini API Key
+                Pengaturan &amp; Rotasi Gemini API Key
               </h2>
               <p className="text-xs text-slate-500">
-                Hubungkan kunci API Google Gemini untuk mengaktifkan generator suara.
+                Masukkan hingga 5 API Key agar sistem bergantian otomatis &amp; cadangan saat limit.
               </p>
             </div>
           </div>
@@ -161,85 +272,186 @@ export function SettingsModal({
           </button>
         </div>
 
-        <div className="space-y-6 p-6">
-          {/* Status Saat Ini */}
+        <div className="space-y-5 p-6">
+          {/* Status Rotasi Saat Ini */}
           <div
             className={`flex items-start gap-3 rounded-xl border p-3.5 text-xs ${
-              isUsingLocalKey
+              isUsingLocalKeys
                 ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
                 : hasServerKey
                   ? "border-blue-200 bg-blue-50/70 text-blue-900"
                   : "border-amber-200 bg-amber-50/80 text-amber-900"
             }`}
           >
-            <ShieldCheck
-              className={`mt-0.5 h-4 w-4 shrink-0 ${
-                isUsingLocalKey
-                  ? "text-emerald-600"
-                  : hasServerKey
-                    ? "text-blue-600"
-                    : "text-amber-600"
-              }`}
-              aria-hidden="true"
-            />
-            <div>
+            {isUsingLocalKeys ? (
+              <RefreshCw
+                className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600"
+                aria-hidden="true"
+              />
+            ) : (
+              <ShieldCheck
+                className={`mt-0.5 h-4 w-4 shrink-0 ${
+                  hasServerKey ? "text-blue-600" : "text-amber-600"
+                }`}
+                aria-hidden="true"
+              />
+            )}
+            <div className="space-y-1">
               <p className="font-semibold">
-                {isUsingLocalKey
-                  ? "Status: API Key Tersimpan di Browser"
+                {isUsingLocalKeys
+                  ? `Status: ${apiKeys.length} API Key Aktif (Rotasi Bergantian)`
                   : hasServerKey
                     ? "Status: Menggunakan API Key Server (.env)"
                     : "Status: API Key Belum Diatur"}
               </p>
-              <p className="mt-0.5 leading-relaxed opacity-90">
-                {isUsingLocalKey
-                  ? "Aplikasi sedang menggunakan API Key yang Anda simpan di browser ini."
+              <p className="leading-relaxed opacity-90">
+                {isUsingLocalKeys
+                  ? `Setiap membuat audio, sistem memutar antrean Key #1 s/d #${apiKeys.length} (giliran berikutnya: Key #${(nextKeyIndex % apiKeys.length) + 1}). Jika salah satu kena batas kuota (429), sistem langsung mencoba key berikutnya.`
                   : hasServerKey
-                    ? "Server sudah memiliki GEMINI_API_KEY bawaan. Anda tetap bisa mengisinya di bawah jika ingin memakai key pribadi."
-                    : "Masukkan Gemini API Key Anda di bawah ini agar fitur Buat Audio dapat digunakan."}
+                    ? "Server sudah memiliki GEMINI_API_KEY bawaan. Anda tetap bisa mengisi 1–5 API Key pribadi di bawah."
+                    : "Masukkan minimal 1 hingga 5 Gemini API Key di bawah ini. Disarankan memakai key dari akun/project Google yang berbeda agar kuotanya terpisah."}
               </p>
             </div>
           </div>
 
-          {/* Form Input API Key */}
+          {/* Form Multi-Key */}
           <form onSubmit={handleSaveAndVerify} className="space-y-3">
-            <div>
-              <label
-                htmlFor="gemini-api-key-input"
-                className="block text-xs font-semibold text-slate-700"
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                Daftar Gemini API Key (Maksimal {MAX_KEYS} Key)
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowBulkPaste((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100"
               >
-                Gemini API Key
-              </label>
-              <div className="relative mt-1.5">
-                <input
-                  id="gemini-api-key-input"
-                  type={showKey ? "text" : "password"}
-                  value={inputKey}
-                  onChange={(e) => {
-                    setInputKey(e.target.value);
-                    if (feedback) setFeedback(null);
-                  }}
-                  placeholder="AIzaSy..."
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50/60 py-2.5 pl-3.5 pr-10 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/15"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowKey((prev) => !prev)}
-                  aria-label={showKey ? "Sembunyikan API Key" : "Tampilkan API Key"}
-                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-600"
-                >
-                  {showKey ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-              <p className="mt-1.5 text-[11px] text-slate-500">
-                Disimpan secara lokal di browser Anda (<code className="rounded bg-slate-100 px-1 py-0.5">localStorage</code>) dan tidak dibagikan ke mana pun selain ke server TTS Anda.
-              </p>
+                <ClipboardPaste className="h-3 w-3" aria-hidden="true" />
+                {showBulkPaste ? "Tutup Tempel Sekaligus" : "Tempel 5 Key Sekaligus"}
+              </button>
             </div>
+
+            {showBulkPaste && (
+              <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/40 p-3">
+                <label
+                  htmlFor="bulk-keys-textarea"
+                  className="block text-[11px] font-medium text-slate-700"
+                >
+                  Tempel hingga 5 API Key (pisahkan dengan baris baru atau koma):
+                </label>
+                <textarea
+                  id="bulk-keys-textarea"
+                  rows={4}
+                  value={bulkText}
+                  onChange={(e) => setBulkText(e.target.value)}
+                  placeholder={"AIzaSy...\nAIzaSy...\nAIzaSy..."}
+                  className="w-full rounded-lg border border-slate-200 bg-white p-2.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleApplyBulkPaste}
+                    disabled={!bulkText.trim()}
+                    className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:bg-blue-400"
+                  >
+                    Isi ke Slot #1–#5
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              {slotInputs.map((val, idx) => {
+                const status = slotStatuses[idx];
+                const isVisible = visibleSlots[idx];
+                return (
+                  <div key={idx} className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="w-14 shrink-0 font-mono text-xs font-semibold text-slate-500">
+                        Key #{idx + 1}
+                      </span>
+
+                      <div className="relative flex-1">
+                        <input
+                          type={isVisible ? "text" : "password"}
+                          value={val}
+                          onChange={(e) => handleSlotChange(idx, e.target.value)}
+                          placeholder={`Masukkan API Key #${idx + 1} (AIzaSy...)`}
+                          autoComplete="off"
+                          spellCheck={false}
+                          className={`w-full rounded-lg border bg-slate-50/60 py-2 pl-3 pr-16 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 ${
+                            status
+                              ? status.valid
+                                ? "border-emerald-300 focus:border-emerald-600 focus:ring-emerald-600/15"
+                                : status.isQuotaError
+                                  ? "border-amber-300 focus:border-amber-600 focus:ring-amber-600/15"
+                                  : "border-red-300 focus:border-red-600 focus:ring-red-600/15"
+                              : "border-slate-200 focus:border-blue-600 focus:ring-blue-600/15"
+                          }`}
+                        />
+
+                        <div className="absolute inset-y-0 right-0 flex items-center gap-0.5 pr-1.5">
+                          {val && (
+                            <button
+                              type="button"
+                              onClick={() => handleSlotChange(idx, "")}
+                              aria-label={`Kosongkan Key #${idx + 1}`}
+                              className="rounded p-1 text-slate-400 hover:text-slate-700"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setVisibleSlots((prev) => {
+                                const next = [...prev];
+                                next[idx] = !next[idx];
+                                return next;
+                              })
+                            }
+                            aria-label={
+                              isVisible
+                                ? `Sembunyikan Key #${idx + 1}`
+                                : `Tampilkan Key #${idx + 1}`
+                            }
+                            className="rounded p-1 text-slate-400 hover:text-slate-700"
+                          >
+                            {isVisible ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {status && (
+                        <span
+                          className={`shrink-0 rounded-md px-2 py-1 text-[11px] font-semibold ${
+                            status.valid
+                              ? "bg-emerald-50 text-emerald-700"
+                              : status.isQuotaError
+                                ? "bg-amber-50 text-amber-700"
+                                : "bg-red-50 text-red-700"
+                          }`}
+                        >
+                          {status.valid
+                            ? "Valid"
+                            : status.isQuotaError
+                              ? "Limit (429)"
+                              : "Invalid"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              Tips: Agar batas kuota tidak saling terhubung, gunakan API Key yang dibuat dari{" "}
+              <strong>akun atau project Google Cloud yang berbeda</strong>. Semua key disimpan lokal di browser Anda.
+            </p>
 
             {feedback && (
               <div
@@ -247,28 +459,36 @@ export function SettingsModal({
                 className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs ${
                   feedback.type === "success"
                     ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                    : "border-red-200 bg-red-50 text-red-800"
+                    : feedback.type === "warning"
+                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                      : "border-red-200 bg-red-50 text-red-800"
                 }`}
               >
                 {feedback.type === "success" ? (
                   <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                 ) : (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <AlertCircle
+                    className={`mt-0.5 h-4 w-4 shrink-0 ${
+                      feedback.type === "warning"
+                        ? "text-amber-600"
+                        : "text-red-600"
+                    }`}
+                  />
                 )}
                 <span>{feedback.message}</span>
               </div>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              {isUsingLocalKey ? (
+              {isUsingLocalKeys ? (
                 <button
                   type="button"
-                  onClick={handleClearKey}
+                  onClick={handleClearAll}
                   disabled={isTesting}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Hapus Key
+                  Hapus Semua Key
                 </button>
               ) : (
                 <span />
@@ -284,16 +504,16 @@ export function SettingsModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={isTesting || !trimmedInput}
+                  disabled={isTesting || filledEntries.length === 0}
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-400"
                 >
                   {isTesting ? (
                     <>
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Memverifikasi...
+                      Menguji {filledEntries.length} Key...
                     </>
                   ) : (
-                    "Simpan & Uji API Key"
+                    `Simpan & Uji (${filledEntries.length} Key)`
                   )}
                 </button>
               </div>
@@ -317,13 +537,13 @@ export function SettingsModal({
               </a>
             </div>
 
-            <ol className="mt-3.5 space-y-2.5 text-xs leading-relaxed text-slate-700">
+            <ol className="mt-3.5 space-y-2 text-xs leading-relaxed text-slate-700">
               <li className="flex items-start gap-2.5">
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[11px] font-bold text-blue-700">
                   1
                 </span>
                 <span>
-                  Klik tombol <strong>Buka Google AI Studio</strong> di atas (atau kunjungi{" "}
+                  Klik <strong>Buka Google AI Studio</strong> atau kunjungi{" "}
                   <a
                     href="https://aistudio.google.com/apikey"
                     target="_blank"
@@ -331,8 +551,8 @@ export function SettingsModal({
                     className="font-medium text-blue-600 underline hover:text-blue-700"
                   >
                     aistudio.google.com/apikey
-                  </a>
-                  ).
+                  </a>{" "}
+                  lalu login dengan akun Google Anda.
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
@@ -340,7 +560,7 @@ export function SettingsModal({
                   2
                 </span>
                 <span>
-                  Login menggunakan akun <strong>Google / Gmail</strong> Anda.
+                  Klik <strong>&quot;Create API key&quot;</strong>, pilih project yang tersedia atau buat project baru (untuk kuota terpisah, buat dari akun/project berbeda).
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
@@ -348,31 +568,7 @@ export function SettingsModal({
                   3
                 </span>
                 <span>
-                  Klik tombol <strong>&quot;Create API key&quot;</strong> di pojok kanan atas halaman.
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[11px] font-bold text-blue-700">
-                  4
-                </span>
-                <span>
-                  Pilih project Google Cloud yang ada atau klik <strong>&quot;Create API key in new project&quot;</strong> jika belum memiliki project.
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[11px] font-bold text-blue-700">
-                  5
-                </span>
-                <span>
-                  Salin (<em>Copy</em>) kode kunci yang muncul (biasanya diawali dengan <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px]">AIzaSy...</code>).
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[11px] font-bold text-blue-700">
-                  6
-                </span>
-                <span>
-                  Tempel (<em>Paste</em>) kunci tersebut ke kolom <strong>Gemini API Key</strong> di atas, lalu klik <strong>Simpan &amp; Uji API Key</strong>.
+                  Salin kode key (<code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px]">AIzaSy...</code>) dan masukkan ke <strong>Key #1 s/d Key #5</strong> di atas, lalu klik <strong>Simpan &amp; Uji</strong>.
                 </span>
               </li>
             </ol>

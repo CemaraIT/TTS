@@ -146,6 +146,14 @@ export function AudioPlayerCard({
               <span className="font-mono tabular-nums">
                 MP3 {formatBytes(take.mp3Bytes)}
               </span>
+              {take.keyUsedLabel && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600">
+                    {take.keyUsedLabel}
+                  </span>
+                </>
+              )}
             </p>
           ) : (
             <p className="mt-0.5 text-xs text-slate-500">

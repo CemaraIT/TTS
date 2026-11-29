@@ -23,6 +23,40 @@ import type { GeneratedAudioTake, VoiceGender, VoiceId } from "./types/tts";
 
 const MAX_CHARS = 5000;
 const API_KEY_STORAGE_KEY = "tutursuara_gemini_api_key";
+const API_KEYS_STORAGE_KEY = "tutursuara_gemini_api_keys";
+const KEY_INDEX_STORAGE_KEY = "tutursuara_gemini_key_index";
+
+function loadStoredApiKeys(): string[] {
+  try {
+    const rawList = localStorage.getItem(API_KEYS_STORAGE_KEY);
+    if (rawList) {
+      const parsed = JSON.parse(rawList);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+          .map((k) => k.trim())
+          .slice(0, 5);
+      }
+    }
+    const legacy = localStorage.getItem(API_KEY_STORAGE_KEY)?.trim();
+    if (legacy) {
+      return [legacy];
+    }
+  } catch {
+    // Abaikan jika localStorage tidak tersedia
+  }
+  return [];
+}
+
+function loadStoredKeyIndex(): number {
+  try {
+    const raw = localStorage.getItem(KEY_INDEX_STORAGE_KEY);
+    const num = Number(raw);
+    return Number.isInteger(num) && num >= 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
 
 function formatDurationBadge(seconds: number): string {
   const rounded = Math.max(1, Math.round(seconds));
@@ -71,13 +105,10 @@ export default function App() {
   const [history, setHistory] = useState<GeneratedAudioTake[]>([]);
   const [sampleCursor, setSampleCursor] = useState<number>(0);
 
-  const [apiKey, setApiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem(API_KEY_STORAGE_KEY) ?? "";
-    } catch {
-      return "";
-    }
-  });
+  const [apiKeys, setApiKeys] = useState<string[]>(() => loadStoredApiKeys());
+  const [nextKeyIndex, setNextKeyIndex] = useState<number>(() =>
+    loadStoredKeyIndex()
+  );
   const [hasServerKey, setHasServerKey] = useState<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
 
@@ -94,15 +125,21 @@ export default function App() {
       });
   }, []);
 
-  const handleSaveApiKey = (newKey: string) => {
-    const clean = newKey.trim();
-    setApiKey(clean);
+  const handleSaveApiKeys = (newKeys: string[]) => {
+    const cleanList = newKeys
+      .map((k) => k.trim())
+      .filter((k) => k.length > 0)
+      .slice(0, 5);
+    setApiKeys(cleanList);
+    setNextKeyIndex(0);
     try {
-      if (clean) {
-        localStorage.setItem(API_KEY_STORAGE_KEY, clean);
+      localStorage.removeItem(API_KEY_STORAGE_KEY);
+      if (cleanList.length > 0) {
+        localStorage.setItem(API_KEYS_STORAGE_KEY, JSON.stringify(cleanList));
       } else {
-        localStorage.removeItem(API_KEY_STORAGE_KEY);
+        localStorage.removeItem(API_KEYS_STORAGE_KEY);
       }
+      localStorage.setItem(KEY_INDEX_STORAGE_KEY, "0");
     } catch {
       // Abaikan jika localStorage diblokir
     }
@@ -186,8 +223,9 @@ export default function App() {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
-      if (apiKey.trim()) {
-        headers["x-gemini-api-key"] = apiKey.trim();
+      if (apiKeys.length > 0) {
+        headers["x-gemini-api-keys"] = JSON.stringify(apiKeys);
+        headers["x-gemini-key-index"] = String(nextKeyIndex);
       }
 
       const response = await fetch("/api/tts", {
@@ -197,6 +235,7 @@ export default function App() {
           text: cleanText,
           voiceName: selectedVoice,
           stylePrompt: combinedStyle,
+          startKeyIndex: nextKeyIndex,
         }),
       });
 
@@ -207,12 +246,32 @@ export default function App() {
           payload?.code === "MISSING_API_KEY" ||
           payload?.code === "INVALID_API_KEY" ||
           response.status === 401 ||
-          response.status === 403;
+          response.status === 403 ||
+          response.status === 429;
         setIsApiKeyError(keyErr);
         throw new Error(
           payload?.error || "Terjadi kesalahan saat membuat suara."
         );
       }
+
+      if (typeof payload.nextKeyIndex === "number") {
+        setNextKeyIndex(payload.nextKeyIndex);
+        try {
+          localStorage.setItem(
+            KEY_INDEX_STORAGE_KEY,
+            String(payload.nextKeyIndex)
+          );
+        } catch {
+          // Abaikan
+        }
+      }
+
+      const keyUsedLabel =
+        typeof payload.keyIndexUsed === "number" &&
+        typeof payload.totalKeys === "number" &&
+        payload.totalKeys > 1
+          ? `Key #${payload.keyIndexUsed}/${payload.totalKeys}`
+          : undefined;
 
       const now = new Date();
       const timeFormatted = now.toLocaleTimeString("id-ID", {
@@ -233,6 +292,7 @@ export default function App() {
         wavBase64: payload.wavBase64,
         mp3Base64: payload.mp3Base64,
         waveform: Array.isArray(payload.waveform) ? payload.waveform : [],
+        keyUsedLabel,
       };
 
       setActiveTake(newTake);
@@ -271,7 +331,8 @@ export default function App() {
       <Header
         onLoadSample={handleCycleSample}
         onOpenSettings={() => setIsSettingsOpen(true)}
-        hasConfiguredKey={Boolean(apiKey.trim()) || hasServerKey}
+        hasConfiguredKey={apiKeys.length > 0 || hasServerKey}
+        activeKeyCount={apiKeys.length}
         historyCount={history.length}
       />
 
@@ -720,9 +781,10 @@ export default function App() {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        apiKey={apiKey}
+        apiKeys={apiKeys}
         hasServerKey={hasServerKey}
-        onSaveApiKey={handleSaveApiKey}
+        nextKeyIndex={nextKeyIndex}
+        onSaveApiKeys={handleSaveApiKeys}
       />
     </div>
   );

@@ -51,4 +51,5 @@ export interface GeneratedAudioTake {
   wavBase64: string;
   mp3Base64: string;
   waveform: number[];
+  keyUsedLabel?: string;
 }
