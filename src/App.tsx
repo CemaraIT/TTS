@@ -110,22 +110,47 @@ export default function App() {
     loadStoredKeyIndex()
   );
   const [hasServerKey, setHasServerKey] = useState<boolean>(false);
+  const [serverKeyCount, setServerKeyCount] = useState<number>(0);
+  const [hasAccessKey, setHasAccessKey] = useState<boolean>(false);
+  const [accessKeyMasked, setAccessKeyMasked] = useState<string>("");
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
 
+  const refreshServerStatus = async () => {
+    try {
+      const res = await fetch("/api/config/status");
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data && typeof data.hasServerKey === "boolean") {
+        setHasServerKey(data.hasServerKey);
+        setServerKeyCount(
+          typeof data.serverKeyCount === "number" ? data.serverKeyCount : 0
+        );
+        setHasAccessKey(Boolean(data.hasAccessKey));
+        setAccessKeyMasked(
+          typeof data.accessKeyMasked === "string" ? data.accessKeyMasked : ""
+        );
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  };
+
   useEffect(() => {
-    fetch("/api/config/status")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && typeof data.hasServerKey === "boolean") {
-          setHasServerKey(data.hasServerKey);
-        }
-      })
-      .catch(() => {
-        // Abaikan jika gagal mengecek status awal
-      });
+    refreshServerStatus().then((data) => {
+      if (data && !data.hasServerKey && apiKeys.length > 0) {
+        fetch("/api/config/server-keys", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apiKeys }),
+        })
+          .then(() => refreshServerStatus())
+          .catch(() => {});
+      }
+    });
   }, []);
 
-  const handleSaveApiKeys = (newKeys: string[]) => {
+  const handleSaveApiKeys = async (newKeys: string[]) => {
     const cleanList = newKeys
       .map((k) => k.trim())
       .filter((k) => k.length > 0)
@@ -142,6 +167,16 @@ export default function App() {
       localStorage.setItem(KEY_INDEX_STORAGE_KEY, "0");
     } catch {
       // Abaikan jika localStorage diblokir
+    }
+    try {
+      await fetch("/api/config/server-keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKeys: cleanList }),
+      });
+      await refreshServerStatus();
+    } catch {
+      // Abaikan jika gagal sinkron ke server
     }
     if (isApiKeyError) {
       setIsApiKeyError(false);
@@ -803,8 +838,14 @@ export default function App() {
         onClose={() => setIsSettingsOpen(false)}
         apiKeys={apiKeys}
         hasServerKey={hasServerKey}
+        serverKeyCount={serverKeyCount}
+        hasAccessKey={hasAccessKey}
+        accessKeyMasked={accessKeyMasked}
         nextKeyIndex={nextKeyIndex}
         onSaveApiKeys={handleSaveApiKeys}
+        onRefreshServerStatus={async () => {
+          await refreshServerStatus();
+        }}
       />
     </div>
   );

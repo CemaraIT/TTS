@@ -26,6 +26,10 @@ RUN npm install --omit=dev --legacy-peer-deps && npm install tsx --legacy-peer-d
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.ts ./server.ts
+COPY --from=builder /app/src/data ./src/data
+COPY --from=builder /app/src/types ./src/types
+
+RUN mkdir -p /app/data
 
 EXPOSE 3000
 

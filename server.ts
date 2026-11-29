@@ -1,30 +1,25 @@
 import "dotenv/config";
 import express from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { GoogleGenAI } from "@google/genai";
+import { SPEAKING_STYLES, VOICE_OPTIONS } from "./src/data/ttsPresets.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const ALLOWED_VOICES = new Set([
-  "Puck",
-  "Charon",
-  "Fenrir",
-  "Orus",
-  "Achird",
-  "Algieba",
-  "Enceladus",
-  "Vindemiatrix",
-  "Sulafat",
-  "Achernar",
-  "Aoede",
-  "Leda",
-  "Zephyr",
-  "Laomedeia",
-]);
+const DATA_DIR = path.resolve(__dirname, "data");
+const SERVER_CONFIG_PATH = path.join(DATA_DIR, "server-config.json");
+const ALLOWED_VOICES = new Set<string>(VOICE_OPTIONS.map((v) => v.id));
+const VOICE_LOOKUP = new Map<string, string>(
+  VOICE_OPTIONS.map((v) => [v.id.toLowerCase(), v.id])
+);
+const STYLE_LOOKUP = new Map<string, string>(
+  SPEAKING_STYLES.map((s) => [s.id.toLowerCase(), s.promptStyle])
+);
 const MAX_TEXT_LENGTH = 5000;
 
 interface ParsedWav {
@@ -243,6 +238,67 @@ function parseApiKeyList(value: unknown): string[] {
   return unique;
 }
 
+interface ServerConfig {
+  geminiApiKeys: string[];
+  accessApiKey: string;
+}
+
+function loadServerConfig(): ServerConfig {
+  try {
+    if (!fs.existsSync(SERVER_CONFIG_PATH)) {
+      return { geminiApiKeys: [], accessApiKey: "" };
+    }
+    const raw = fs.readFileSync(SERVER_CONFIG_PATH, "utf8");
+    const parsed = JSON.parse(raw) as Partial<ServerConfig>;
+    return {
+      geminiApiKeys: parseApiKeyList(parsed.geminiApiKeys),
+      accessApiKey:
+        typeof parsed.accessApiKey === "string"
+          ? parsed.accessApiKey.trim()
+          : "",
+    };
+  } catch {
+    return { geminiApiKeys: [], accessApiKey: "" };
+  }
+}
+
+function saveServerConfig(config: ServerConfig): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(SERVER_CONFIG_PATH, JSON.stringify(config, null, 2), "utf8");
+}
+
+function resolveAccessApiKey(): string {
+  const fromEnv = (process.env.TUTURSUARA_API_KEY || "").trim();
+  if (fromEnv) return fromEnv;
+  return loadServerConfig().accessApiKey;
+}
+
+function maskSecretKey(key: string): string {
+  if (!key) return "";
+  if (key.length <= 10) return "••••" + key.slice(-3);
+  return `${key.slice(0, 8)}••••${key.slice(-4)}`;
+}
+
+function isValidAccessKey(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const hashA = crypto.createHash("sha256").update(provided).digest();
+  const hashB = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function extractAccessKeyFromRequest(req: express.Request): string {
+  const xApiKey = req.headers["x-api-key"];
+  if (typeof xApiKey === "string" && xApiKey.trim()) {
+    return xApiKey.trim();
+  }
+  const auth = req.headers.authorization;
+  if (typeof auth === "string") {
+    const match = auth.match(/^Bearer\s+(.+)$/i);
+    if (match?.[1]) return match[1].trim();
+  }
+  return "";
+}
+
 function resolveApiKeyPool(rawKeys?: unknown, singleKey?: unknown): string[] {
   const fromList = parseApiKeyList(rawKeys);
   if (fromList.length > 0) {
@@ -252,6 +308,11 @@ function resolveApiKeyPool(rawKeys?: unknown, singleKey?: unknown): string[] {
   const fromSingle = parseApiKeyList(singleKey);
   if (fromSingle.length > 0) {
     return fromSingle;
+  }
+
+  const fromSaved = loadServerConfig().geminiApiKeys;
+  if (fromSaved.length > 0) {
+    return fromSaved;
   }
 
   return parseApiKeyList(process.env.GEMINI_API_KEY);
@@ -299,16 +360,347 @@ function classifyGeminiError(err: unknown): {
   return { status, message, isQuotaError, isInvalidKeyError };
 }
 
+class TtsHttpError extends Error {
+  status: number;
+  payload: Record<string, unknown>;
+
+  constructor(status: number, payload: Record<string, unknown>) {
+    super(String(payload.error ?? "TTS Error"));
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+function resolveStylePrompt(styleInput?: unknown): string {
+  if (typeof styleInput === "string" && styleInput.trim().length > 0) {
+    const clean = styleInput.trim();
+    const matchedPreset = STYLE_LOOKUP.get(clean.toLowerCase());
+    return matchedPreset ?? clean;
+  }
+  return "Natural, warm, conversational Indonesian speaking style";
+}
+
+function resolveVoiceSelection(
+  rawVoice: unknown,
+  strictMode = false
+): string {
+  if (rawVoice === undefined || rawVoice === null || rawVoice === "") {
+    return "Orus";
+  }
+  if (typeof rawVoice === "string") {
+    const trimmed = rawVoice.trim();
+    if (!trimmed) return "Orus";
+    const matched = VOICE_LOOKUP.get(trimmed.toLowerCase());
+    if (matched && ALLOWED_VOICES.has(matched)) {
+      return matched;
+    }
+  }
+  if (strictMode) {
+    throw new TtsHttpError(400, {
+      code: "INVALID_VOICE",
+      error: `Pilihan suara '${String(rawVoice)}' tidak ditemukan. Gunakan GET /api/v1/voices untuk melihat daftar suara yang tersedia.`,
+      availableVoices: Array.from(ALLOWED_VOICES),
+    });
+  }
+  return "Orus";
+}
+
+async function synthesizeSpeech(params: {
+  text: unknown;
+  voiceName: unknown;
+  stylePrompt: unknown;
+  keyPool: string[];
+  startKeyIndex: number;
+  strictVoice?: boolean;
+}) {
+  const { text, voiceName, stylePrompt, keyPool, startKeyIndex, strictVoice } =
+    params;
+
+  if (keyPool.length === 0) {
+    throw new TtsHttpError(401, {
+      code: "MISSING_API_KEY",
+      error:
+        "Gemini API Key belum diatur. Silakan buka menu Pengaturan API untuk memasukkan 1–5 API key Gemini Anda.",
+    });
+  }
+
+  if (typeof text !== "string" || text.trim().length === 0) {
+    throw new TtsHttpError(400, { error: "Naskah teks tidak boleh kosong." });
+  }
+
+  const cleanText = text.trim();
+  if (cleanText.length > MAX_TEXT_LENGTH) {
+    throw new TtsHttpError(400, {
+      error: `Naskah terlalu panjang. Maksimal ${MAX_TEXT_LENGTH} karakter.`,
+    });
+  }
+
+  const selectedVoice = resolveVoiceSelection(voiceName, strictVoice);
+  const cleanStyle = resolveStylePrompt(stylePrompt);
+  const effectiveStyle = `Speak naturally in fluent Indonesian (Bahasa Indonesia) with authentic native pronunciation, natural breathing pauses, and human-like intonation. Delivery style: ${cleanStyle}`;
+
+  const baseIndex = Math.abs(startKeyIndex) % keyPool.length;
+  let response: Awaited<ReturnType<GoogleGenAI["models"]["generateContent"]>> | null =
+    null;
+  let usedKeyPosition = 0;
+  let quotaFailures = 0;
+  let invalidKeyFailures = 0;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < keyPool.length; attempt++) {
+    const keyIndex = (baseIndex + attempt) % keyPool.length;
+    const candidateKey = keyPool[keyIndex];
+
+    try {
+      const ai = createGeminiClientWithKey(candidateKey);
+      response = await ai.models.generateContent({
+        model: "gemini-3.8-flash-tts",
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: cleanText,
+                speechMetadata: {
+                  style: effectiveStyle,
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: selectedVoice,
+              },
+            },
+          },
+        },
+      });
+      usedKeyPosition = keyIndex;
+      break;
+    } catch (err: unknown) {
+      lastError = err;
+      const info = classifyGeminiError(err);
+      console.warn(
+        `[TTS Key #${keyIndex + 1}/${keyPool.length} Error]:`,
+        info.status,
+        info.message
+      );
+
+      if (info.isQuotaError) {
+        quotaFailures++;
+        continue;
+      }
+      if (info.isInvalidKeyError) {
+        invalidKeyFailures++;
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  if (!response) {
+    if (quotaFailures > 0 && invalidKeyFailures === 0) {
+      throw new TtsHttpError(429, {
+        error:
+          keyPool.length > 1
+            ? `Semua ${keyPool.length} API Key sedang mencapai batas kuota (429). Tunggu beberapa saat lalu coba lagi, atau tambahkan key dari akun/project lain di Pengaturan.`
+            : "Kuota permintaan pada API Key Anda sementara penuh (429). Tambahkan beberapa API Key lain di Pengaturan agar sistem bisa bergantian otomatis.",
+      });
+    }
+    if (invalidKeyFailures === keyPool.length) {
+      throw new TtsHttpError(403, {
+        code: "INVALID_API_KEY",
+        error:
+          keyPool.length > 1
+            ? `Semua ${keyPool.length} API Key tidak valid atau aksesnya ditolak. Periksa kembali daftar API Key Anda di Pengaturan.`
+            : "Akses Gemini API ditolak atau API key tidak valid. Periksa kembali API key Anda melalui menu Pengaturan.",
+      });
+    }
+    if (quotaFailures + invalidKeyFailures === keyPool.length) {
+      throw new TtsHttpError(429, {
+        code: "INVALID_API_KEY",
+        error: `Seluruh ${keyPool.length} API Key gagal digunakan (${quotaFailures} kena batas kuota, ${invalidKeyFailures} tidak valid). Periksa Pengaturan API.`,
+      });
+    }
+    throw lastError ?? new Error("Gagal menghasilkan suara dari seluruh API key.");
+  }
+
+  const audioPart = response.candidates?.[0]?.content?.parts?.find(
+    (part) => part.inlineData?.data
+  );
+  const base64Audio = audioPart?.inlineData?.data;
+
+  if (!base64Audio) {
+    throw new TtsHttpError(502, {
+      error:
+        "Model tidak mengembalikan data audio. Silakan coba lagi dengan naskah lain.",
+    });
+  }
+
+  const rawBuffer = Buffer.from(base64Audio, "base64");
+  const parsed = parseOrWrapWav(rawBuffer);
+  const mp3Buffer = await encodePcmToMp3(
+    parsed.pcmData,
+    parsed.sampleRate,
+    parsed.numChannels
+  );
+  const waveform = extractWaveformPeaks(parsed.pcmData, 48);
+
+  return {
+    voiceName: selectedVoice,
+    sampleRate: parsed.sampleRate,
+    channels: parsed.numChannels,
+    durationSeconds: Number(parsed.durationSeconds.toFixed(2)),
+    wavBuffer: parsed.wavBuffer,
+    mp3Buffer,
+    waveform,
+    keyIndexUsed: usedKeyPosition + 1,
+    totalKeys: keyPool.length,
+    nextKeyIndex: (usedKeyPosition + 1) % keyPool.length,
+  };
+}
+
+function sendTtsErrorResponse(res: express.Response, err: unknown): void {
+  if (err instanceof TtsHttpError) {
+    res.status(err.status).json(err.payload);
+    return;
+  }
+
+  const info = classifyGeminiError(err);
+  console.error("[TTS API Error]:", info.status, info.message, err);
+
+  if (info.isInvalidKeyError) {
+    res.status(403).json({
+      code: "INVALID_API_KEY",
+      error:
+        "Akses Gemini API ditolak atau API key tidak valid. Periksa kembali API key Anda melalui menu Pengaturan.",
+      detail: info.message,
+    });
+    return;
+  }
+
+  if (info.isQuotaError) {
+    res.status(429).json({
+      error: "Kuota permintaan sementara penuh. Tunggu beberapa saat lalu coba lagi.",
+      detail: info.message,
+    });
+    return;
+  }
+
+  if (
+    info.status === 400 ||
+    info.status === 404 ||
+    info.message.includes("INVALID_ARGUMENT") ||
+    info.message.includes("NOT_FOUND")
+  ) {
+    res.status(info.status).json({
+      error: `Permintaan TTS ditolak oleh model (${info.status}): ${info.message}`,
+    });
+    return;
+  }
+
+  res.status(500).json({
+    error: `Gagal membuat suara dari naskah: ${info.message}`,
+  });
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
   let serverRoundRobinCounter = 0;
 
+  const requireExternalApiKey: express.RequestHandler = (req, res, next) => {
+    const expectedKey = resolveAccessApiKey();
+    if (!expectedKey) {
+      res.status(403).json({
+        code: "EXTERNAL_API_NOT_CONFIGURED",
+        error:
+          "API Eksternal belum diaktifkan. Buat TuturSuara API Key terlebih dahulu di menu Pengaturan API > API Eksternal.",
+      });
+      return;
+    }
+
+    const providedKey = extractAccessKeyFromRequest(req);
+    if (!providedKey || !isValidAccessKey(providedKey, expectedKey)) {
+      res.status(401).json({
+        code: "UNAUTHORIZED",
+        error:
+          "API Key tidak valid atau tidak ditemukan. Sertakan header 'x-api-key' atau 'Authorization: Bearer <API_KEY>'.",
+      });
+      return;
+    }
+    next();
+  };
+
   app.get("/api/config/status", (_req, res) => {
     const serverKeys = resolveApiKeyPool();
+    const accessKey = resolveAccessApiKey();
     res.json({
       hasServerKey: serverKeys.length > 0,
       serverKeyCount: serverKeys.length,
+      hasAccessKey: Boolean(accessKey),
+      accessKeyMasked: accessKey ? maskSecretKey(accessKey) : "",
+      isEnvAccessKey: Boolean((process.env.TUTURSUARA_API_KEY || "").trim()),
+    });
+  });
+
+  app.post("/api/config/server-keys", (req, res) => {
+    const keys = parseApiKeyList(req.body?.apiKeys).slice(0, 5);
+    const current = loadServerConfig();
+    saveServerConfig({
+      ...current,
+      geminiApiKeys: keys,
+    });
+    res.json({
+      saved: true,
+      serverKeyCount: resolveApiKeyPool().length,
+    });
+  });
+
+  app.post("/api/config/access-key", (req, res) => {
+    const { action, apiKey } = req.body ?? {};
+    const current = loadServerConfig();
+
+    if (action === "clear") {
+      saveServerConfig({
+        ...current,
+        accessApiKey: "",
+      });
+      res.json({
+        hasAccessKey: Boolean((process.env.TUTURSUARA_API_KEY || "").trim()),
+        accessKey: "",
+        accessKeyMasked: resolveAccessApiKey()
+          ? maskSecretKey(resolveAccessApiKey())
+          : "",
+      });
+      return;
+    }
+
+    let nextKey = "";
+    if (action === "generate") {
+      nextKey = `ts_live_${crypto.randomBytes(16).toString("hex")}`;
+    } else if (typeof apiKey === "string" && apiKey.trim().length >= 8) {
+      nextKey = apiKey.trim();
+    } else {
+      res.status(400).json({
+        error: "API Key minimal 8 karakter atau gunakan tombol Buat Key Baru.",
+      });
+      return;
+    }
+
+    saveServerConfig({
+      ...current,
+      accessApiKey: nextKey,
+    });
+
+    res.json({
+      hasAccessKey: true,
+      accessKey: nextKey,
+      accessKeyMasked: maskSecretKey(nextKey),
     });
   });
 
@@ -390,211 +782,133 @@ async function startServer() {
           : apiKey
       );
 
-      if (keyPool.length === 0) {
-        res.status(401).json({
-          code: "MISSING_API_KEY",
-          error:
-            "Gemini API Key belum diatur. Silakan buka menu Pengaturan API di kanan atas untuk memasukkan 1–5 API key Anda.",
-        });
-        return;
-      }
-
-      if (typeof text !== "string" || text.trim().length === 0) {
-        res.status(400).json({ error: "Naskah teks tidak boleh kosong." });
-        return;
-      }
-
-      const cleanText = text.trim();
-      if (cleanText.length > MAX_TEXT_LENGTH) {
-        res.status(400).json({
-          error: `Naskah terlalu panjang. Maksimal ${MAX_TEXT_LENGTH} karakter.`,
-        });
-        return;
-      }
-
-      const selectedVoice =
-        typeof voiceName === "string" && ALLOWED_VOICES.has(voiceName)
-          ? voiceName
-          : "Orus";
-
-      const cleanStyle =
-        typeof stylePrompt === "string" && stylePrompt.trim().length > 0
-          ? stylePrompt.trim()
-          : "Natural, warm, conversational Indonesian speaking style";
-
-      const effectiveStyle = `Speak naturally in fluent Indonesian (Bahasa Indonesia) with authentic native pronunciation, natural breathing pauses, and human-like intonation. Delivery style: ${cleanStyle}`;
-
       const requestedStart = Number(headerKeyIndex ?? startKeyIndex);
-      const baseIndex =
+      const startIndex =
         Number.isInteger(requestedStart) && requestedStart >= 0
-          ? requestedStart % keyPool.length
-          : serverRoundRobinCounter % keyPool.length;
-      serverRoundRobinCounter = (baseIndex + 1) % Math.max(1, keyPool.length);
+          ? requestedStart
+          : serverRoundRobinCounter++;
 
-      let response: Awaited<ReturnType<GoogleGenAI["models"]["generateContent"]>> | null =
-        null;
-      let usedKeyPosition = 0;
-      let quotaFailures = 0;
-      let invalidKeyFailures = 0;
-      let lastError: unknown = null;
-
-      for (let attempt = 0; attempt < keyPool.length; attempt++) {
-        const keyIndex = (baseIndex + attempt) % keyPool.length;
-        const candidateKey = keyPool[keyIndex];
-
-        try {
-          const ai = createGeminiClientWithKey(candidateKey);
-          response = await ai.models.generateContent({
-            model: "gemini-3.8-flash-tts",
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    text: cleanText,
-                    speechMetadata: {
-                      style: effectiveStyle,
-                    },
-                  },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: ["AUDIO"],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: {
-                    voiceName: selectedVoice,
-                  },
-                },
-              },
-            },
-          });
-          usedKeyPosition = keyIndex;
-          break;
-        } catch (err: unknown) {
-          lastError = err;
-          const info = classifyGeminiError(err);
-          console.warn(
-            `[TTS Key #${keyIndex + 1}/${keyPool.length} Error]:`,
-            info.status,
-            info.message
-          );
-
-          if (info.isQuotaError) {
-            quotaFailures++;
-            continue;
-          }
-          if (info.isInvalidKeyError) {
-            invalidKeyFailures++;
-            continue;
-          }
-          // Non-key error (e.g., invalid payload/text) - tidak perlu retry ke key lain
-          throw err;
-        }
-      }
-
-      if (!response) {
-        if (quotaFailures > 0 && invalidKeyFailures === 0) {
-          res.status(429).json({
-            error:
-              keyPool.length > 1
-                ? `Semua ${keyPool.length} API Key sedang mencapai batas kuota (429). Tunggu beberapa saat lalu coba lagi, atau tambahkan key dari akun/project lain di Pengaturan.`
-                : "Kuota permintaan pada API Key Anda sementara penuh (429). Tambahkan beberapa API Key lain di Pengaturan agar sistem bisa bergantian otomatis.",
-          });
-          return;
-        }
-        if (invalidKeyFailures === keyPool.length) {
-          res.status(403).json({
-            code: "INVALID_API_KEY",
-            error:
-              keyPool.length > 1
-                ? `Semua ${keyPool.length} API Key tidak valid atau aksesnya ditolak. Periksa kembali daftar API Key Anda di Pengaturan.`
-                : "Akses Gemini API ditolak atau API key tidak valid. Periksa kembali API key Anda melalui menu Pengaturan.",
-          });
-          return;
-        }
-        if (quotaFailures + invalidKeyFailures === keyPool.length) {
-          res.status(429).json({
-            code: "INVALID_API_KEY",
-            error: `Seluruh ${keyPool.length} API Key gagal digunakan (${quotaFailures} kena batas kuota, ${invalidKeyFailures} tidak valid). Periksa Pengaturan API.`,
-          });
-          return;
-        }
-        throw lastError ?? new Error("Gagal menghasilkan suara dari seluruh API key.");
-      }
-
-      const audioPart = response.candidates?.[0]?.content?.parts?.find(
-        (part) => part.inlineData?.data
-      );
-      const base64Audio = audioPart?.inlineData?.data;
-
-      if (!base64Audio) {
-        res.status(502).json({
-          error: "Model tidak mengembalikan data audio. Silakan coba lagi dengan naskah lain.",
-        });
-        return;
-      }
-
-      const rawBuffer = Buffer.from(base64Audio, "base64");
-      const parsed = parseOrWrapWav(rawBuffer);
-      const mp3Buffer = await encodePcmToMp3(
-        parsed.pcmData,
-        parsed.sampleRate,
-        parsed.numChannels
-      );
-      const waveform = extractWaveformPeaks(parsed.pcmData, 48);
+      const result = await synthesizeSpeech({
+        text,
+        voiceName,
+        stylePrompt,
+        keyPool,
+        startKeyIndex: startIndex,
+      });
 
       res.json({
-        voiceName: selectedVoice,
-        sampleRate: parsed.sampleRate,
-        channels: parsed.numChannels,
-        durationSeconds: Number(parsed.durationSeconds.toFixed(2)),
-        wavBytes: parsed.wavBuffer.length,
-        mp3Bytes: mp3Buffer.length,
-        wavBase64: parsed.wavBuffer.toString("base64"),
-        mp3Base64: mp3Buffer.toString("base64"),
-        waveform,
-        keyIndexUsed: usedKeyPosition + 1,
-        totalKeys: keyPool.length,
-        nextKeyIndex: (usedKeyPosition + 1) % keyPool.length,
+        voiceName: result.voiceName,
+        sampleRate: result.sampleRate,
+        channels: result.channels,
+        durationSeconds: result.durationSeconds,
+        wavBytes: result.wavBuffer.length,
+        mp3Bytes: result.mp3Buffer.length,
+        wavBase64: result.wavBuffer.toString("base64"),
+        mp3Base64: result.mp3Buffer.toString("base64"),
+        waveform: result.waveform,
+        keyIndexUsed: result.keyIndexUsed,
+        totalKeys: result.totalKeys,
+        nextKeyIndex: result.nextKeyIndex,
       });
     } catch (err: unknown) {
-      const info = classifyGeminiError(err);
-      console.error("[TTS API Error]:", info.status, info.message, err);
+      sendTtsErrorResponse(res, err);
+    }
+  });
 
-      if (info.isInvalidKeyError) {
-        res.status(403).json({
-          code: "INVALID_API_KEY",
-          error: "Akses Gemini API ditolak atau API key tidak valid. Periksa kembali API key Anda melalui menu Pengaturan.",
-          detail: info.message,
+  // ==========================================
+  // External Integration REST API (v1)
+  // ==========================================
+  app.get("/api/v1/voices", requireExternalApiKey, (_req, res) => {
+    res.json({
+      voices: VOICE_OPTIONS.map((v) => ({
+        id: v.id,
+        name: v.name,
+        gender: v.gender,
+        category: v.category,
+        character: v.character,
+        description: v.description,
+      })),
+      styles: SPEAKING_STYLES.map((s) => ({
+        id: s.id,
+        label: s.label,
+        description: s.shortDesc,
+      })),
+    });
+  });
+
+  app.post("/api/v1/tts", requireExternalApiKey, async (req, res) => {
+    try {
+      const {
+        text,
+        voice,
+        voiceName,
+        style,
+        styleId,
+        stylePrompt,
+        format,
+        geminiApiKey,
+        geminiApiKeys,
+      } = req.body ?? {};
+
+      const requestedFormat =
+        typeof format === "string" ? format.trim().toLowerCase() : "mp3";
+      if (!["mp3", "wav", "json"].includes(requestedFormat)) {
+        res.status(400).json({
+          code: "INVALID_FORMAT",
+          error: "Parameter 'format' harus berupa 'mp3', 'wav', atau 'json'.",
         });
         return;
       }
 
-      if (info.isQuotaError) {
-        res.status(429).json({
-          error: "Kuota permintaan sementara penuh. Tunggu beberapa saat lalu coba lagi.",
-          detail: info.message,
-        });
-        return;
-      }
-
-      if (
-        info.status === 400 ||
-        info.status === 404 ||
-        info.message.includes("INVALID_ARGUMENT") ||
-        info.message.includes("NOT_FOUND")
-      ) {
-        res.status(info.status).json({
-          error: `Permintaan TTS ditolak oleh model (${info.status}): ${info.message}`,
-        });
-        return;
-      }
-
-      res.status(500).json({
-        error: `Gagal membuat suara dari naskah: ${info.message}`,
+      const keyPool = resolveApiKeyPool(geminiApiKeys, geminiApiKey);
+      const result = await synthesizeSpeech({
+        text,
+        voiceName: voice ?? voiceName,
+        stylePrompt: stylePrompt ?? style ?? styleId,
+        keyPool,
+        startKeyIndex: serverRoundRobinCounter++,
+        strictVoice: true,
       });
+
+      const safeVoice = result.voiceName.toLowerCase();
+      const stamp = Date.now();
+
+      if (requestedFormat === "json") {
+        res.json({
+          voiceName: result.voiceName,
+          sampleRate: result.sampleRate,
+          channels: result.channels,
+          durationSeconds: result.durationSeconds,
+          wavBytes: result.wavBuffer.length,
+          mp3Bytes: result.mp3Buffer.length,
+          wavBase64: result.wavBuffer.toString("base64"),
+          mp3Base64: result.mp3Buffer.toString("base64"),
+          keyIndexUsed: result.keyIndexUsed,
+          totalKeys: result.totalKeys,
+        });
+        return;
+      }
+
+      const isWav = requestedFormat === "wav";
+      const fileBuffer = isWav ? result.wavBuffer : result.mp3Buffer;
+      const mimeType = isWav ? "audio/wav" : "audio/mpeg";
+      const ext = isWav ? "wav" : "mp3";
+
+      res.setHeader("Content-Type", mimeType);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="tutursuara-${safeVoice}-${stamp}.${ext}"`
+      );
+      res.setHeader("Content-Length", String(fileBuffer.length));
+      res.setHeader("X-Voice-Used", result.voiceName);
+      res.setHeader("X-Audio-Duration", String(result.durationSeconds));
+      res.setHeader(
+        "X-Key-Used",
+        `${result.keyIndexUsed}/${result.totalKeys}`
+      );
+      res.send(fileBuffer);
+    } catch (err: unknown) {
+      sendTtsErrorResponse(res, err);
     }
   });
 

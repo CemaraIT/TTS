@@ -11,6 +11,9 @@ services:
       - NODE_ENV=production
       - PORT=3000
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - TUTURSUARA_API_KEY=${TUTURSUARA_API_KEY:-}
+    volumes:
+      - ./data:/app/data
     env_file:
       - path: .env
         required: false
