@@ -688,11 +688,25 @@ function isAdminAuthenticated(req: express.Request): boolean {
   return false;
 }
 
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+
+interface LoginAttemptRecord {
+  count: number;
+  lockedUntil: number;
+  lastAttempt: number;
+}
+
+function getClientIp(req: express.Request): string {
+  return (req.ip || req.socket.remoteAddress || "unknown").trim();
+}
+
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
   app.use(express.json({ limit: "1mb" }));
   let serverRoundRobinCounter = 0;
+  const loginAttempts = new Map<string, LoginAttemptRecord>();
 
   const requireAdminIfConfigured: express.RequestHandler = (req, res, next) => {
     if (!isAdminAuthenticated(req)) {
@@ -718,14 +732,69 @@ async function startServer() {
       res.json({ authenticated: true, authRequired: false });
       return;
     }
-    const provided =
-      typeof req.body?.password === "string" ? req.body.password.trim() : "";
-    if (!isValidAccessKey(provided, adminPassword)) {
-      res.status(401).json({
-        error: "Password admin salah.",
+
+    const now = Date.now();
+    const clientIp = getClientIp(req);
+
+    // Bersihkan catatan kadaluarsa jika map mulai besar
+    if (loginAttempts.size > 500) {
+      for (const [ip, rec] of loginAttempts.entries()) {
+        if (now - rec.lastAttempt > LOGIN_LOCKOUT_MS && rec.lockedUntil < now) {
+          loginAttempts.delete(ip);
+        }
+      }
+    }
+
+    const existing = loginAttempts.get(clientIp);
+    if (existing && existing.lockedUntil > now) {
+      const remainingSeconds = Math.ceil((existing.lockedUntil - now) / 1000);
+      const remainingMinutes = Math.max(1, Math.ceil(remainingSeconds / 60));
+      res.setHeader("Retry-After", String(remainingSeconds));
+      res.status(429).json({
+        code: "LOGIN_RATE_LIMITED",
+        retryAfterSeconds: remainingSeconds,
+        error: `Terlalu banyak percobaan login yang gagal. Silakan coba lagi dalam ${remainingMinutes} menit.`,
       });
       return;
     }
+
+    const provided =
+      typeof req.body?.password === "string" ? req.body.password.trim() : "";
+    if (!isValidAccessKey(provided, adminPassword)) {
+      const resetWindow =
+        !existing ||
+        existing.lockedUntil > 0 ||
+        now - existing.lastAttempt > LOGIN_LOCKOUT_MS;
+      const nextCount = resetWindow ? 1 : existing.count + 1;
+      const lockedUntil =
+        nextCount >= LOGIN_MAX_ATTEMPTS ? now + LOGIN_LOCKOUT_MS : 0;
+
+      loginAttempts.set(clientIp, {
+        count: nextCount,
+        lockedUntil,
+        lastAttempt: now,
+      });
+
+      if (lockedUntil > 0) {
+        const retryAfterSeconds = Math.ceil(LOGIN_LOCKOUT_MS / 1000);
+        res.setHeader("Retry-After", String(retryAfterSeconds));
+        res.status(429).json({
+          code: "LOGIN_RATE_LIMITED",
+          retryAfterSeconds,
+          error: `Terlalu banyak percobaan salah (${LOGIN_MAX_ATTEMPTS}x). Login dikunci sementara selama 15 menit.`,
+        });
+        return;
+      }
+
+      const remainingAttempts = LOGIN_MAX_ATTEMPTS - nextCount;
+      res.status(401).json({
+        remainingAttempts,
+        error: `Password admin salah. Sisa percobaan: ${remainingAttempts} kali.`,
+      });
+      return;
+    }
+
+    loginAttempts.delete(clientIp);
     const token = createSessionToken(adminPassword);
     const isHttps =
       req.secure || req.headers["x-forwarded-proto"] === "https";
